@@ -1,0 +1,40 @@
+---
+title: "From Random Walk to Goal-Directed Behavior"
+author: "Ruipeng"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+---
+
+```{r}
+library(tidyverse)
+
+set.seed(9120)
+
+theme_set(theme_minimal())
+
+```
+
+# Simple Random Walk
+
+## 1.1 Define the movement
+
+## 1.2 Define the random walk function
+
+## 1.3 Run the first simulation
+
+# RL & MDP
+
+## Non-backtracking Walk
+
+## Memory
+
+## Scent
+
+## Vision
+
+
+
+# Conclution
