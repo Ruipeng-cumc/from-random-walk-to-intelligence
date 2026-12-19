@@ -10,7 +10,7 @@ output:
 
 ```{r}
 library(tidyverse)
-
+library(ggforce)
 set.seed(9120)
 
 theme_set(theme_minimal())
@@ -20,12 +20,163 @@ theme_set(theme_minimal())
 # Simple Random Walk
 
 ## 1.1 Define the movement
+```{r}
+directions <- matrix(
+  c( 0,  1,
+     0, -1,
+    -1,  0,
+     1,  0),
+  ncol = 2,
+  byrow = TRUE
+)
+
+colnames(directions) <- c("dx", "dy")
+rownames(directions) <- c("Up", "Down", "Left", "Right")
+
+directions
+```
+
 
 ## 1.2 Define the random walk function
+```{r}
+random_walk <- function(n_steps) {
+
+  actions <- sample(
+    1:4,
+    size = n_steps,
+    replace = TRUE
+  )
+
+  movements <- directions[actions, , drop = FALSE]
+
+  tibble(
+    step = 0:n_steps,
+    x = c(0, cumsum(movements[, "dx"])),
+    y = c(0, cumsum(movements[, "dy"]))
+  )
+}
+```
 
 ## 1.3 Run the first simulation
+```{r}
+set.seed(9120) # mark this if want it to be completely random
+
+walk_1 <- random_walk(n_steps = 10000) |> 
+  mutate(distance = sqrt(x^2 + y^2))
+
+
+
+
+
+# Visualization
+ggplot(walk_1, aes(x = x, y = y)) +
+  geom_path(alpha = 0.4, linewidth = 0.3) +
+  geom_point(
+    data = slice_head(walk_1, n = 1),
+    color = "green",
+    size = 3
+  ) +
+  geom_point(
+    data = slice_tail(walk_1, n = 1),
+    color = "red",
+    size = 3
+  ) +
+  coord_equal() +
+  labs(
+    title = "2D Simple Random Walk",
+    subtitle = "10,000 steps",
+    x = "X coordinate",
+    y = "Y coordinate"
+  )
+```
+## Theoretical Boundary & Empirical Soft Boundary
+1. Initial Hypothesis： 根据本科时期的观察，预期随机游走会集中在起点附近。
+
+```{r}
+# set.seed(9120)
+
+r_theoretical <- sqrt(max(walk_1$step)) # RMS distance
+
+r_soft <- quantile(walk_1$distance, 0.95) # 95% endpoint radius
+
+boundaries <- tibble(
+  x0 = 0,
+  y0 = 0,
+  radius = c(r_theoretical, r_soft),
+  boundary = c("Theoretical RMS", "Empirical 95%")
+)
+
+ggplot(walk_1, aes(x = x, y = y)) +
+  geom_path(alpha = 0.4, linewidth = 0.3) +
+  geom_circle(
+    data = boundaries,
+    aes(x0 = x0, y0 = y0, r = radius,
+        color = boundary),
+    inherit.aes = FALSE,
+    linetype = "dashed",
+    linewidth = 0.8
+  ) +
+  geom_point(
+    data = slice_head(walk_1, n = 1),
+    color = "green", size = 3
+  ) +
+  geom_point(
+    data = slice_tail(walk_1, n = 1),
+    color = "red", size = 3
+  ) +
+  scale_color_manual(
+    values = c(
+      "Theoretical RMS" = "steelblue",
+      "Empirical 95%" = "orange"
+    )
+  ) +
+  coord_equal() +
+  labs(
+    title = "2D Simple Random Walk",
+    subtitle = "10,000 steps",
+    color = "Boundary",
+    x = "X coordinate",
+    y = "Y coordinate"
+  )
+```
+
+Unexpected Observation： 第一次模拟中，小蛇明显偏离起点，甚至远远超过 RMS 半径和95% endpoint radius。
+倒霉说是。
+```{r}
+walk_1 %>%
+  slice_max(distance, n = 1, with_ties = FALSE)
+```
+## Initial result: why out of the Boundary?
+```{r}
+
+n_sim <- 10000 
+
+max_distances <- replicate(n_sim, {
+  walk <- random_walk(n_steps = 10000)
+  max(sqrt(walk$x^2 + walk$y^2))
+})
+
+
+mean(max_distances >= max(walk_1$distance))
+mean(max_distances >= 100)
+
+
+
+quantile(max_distances,
+         probs = c(0.5, 0.9, 0.95, 0.99))
+```
+10000次中达到这个距离的概率为1.68%，达到Theoretical RMS的概率为62.48%
+
+不过从统计显著性上来说，根据 10,000 次独立模拟，我们估计一条运行 10,000 步的小蛇，有约 95% 的概率在整个运动过程中始终留在半径 191.01 的圆内。依旧远小于运行次数，我们的大猜测是正确的，但是Theoretical RMS并非难以抵达。
+
+小蛇走过的总路程是 10,000 个单位，但约 95% 的小蛇在整个过程中距离起点都不超过 191 个单位。那我们把这个范围作为一个Maximum Displacement Radius。
 
 # RL & MDP
+那也就引出了下一个问题，如果我们在小蛇的Maximum Displacement Radius区域内放置一个目标，它应该如何改变自己的行动策略？我们循序渐进。
+## Pilot Experiment
+```{r}
+
+```
 
 ## Non-backtracking Walk
 
