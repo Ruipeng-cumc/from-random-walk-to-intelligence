@@ -14,7 +14,6 @@ library(ggforce)
 set.seed(9120)
 
 theme_set(theme_minimal())
-
 ```
 
 # Simple Random Walk
@@ -217,7 +216,7 @@ compare_policies(
 )
 ```
 
-
+## Sensitivity Analysis: Softmax Temperature
 尝试使用 softmax
 ```{r}
 path <- replay(study, "Radius", 1)
@@ -251,19 +250,257 @@ study_heading$training |>
     mean_unique_ring = mean(unique_ring_positions)
   )
 
-compare_policies(
+temperature_results <- compare_policies(
   study_heading,
   model = "Heading",
   epsilons = NULL,
   temperatures = c(0.1, 1, 5, 10, 25, 50, 100, 1000)
 )
+
+temperature_results <- compare_policies(
+  study_heading,
+  model = "Heading",
+  epsilons = NULL,
+  temperatures = c(13, 17, 19, 21)
+)
+
+temperature_results
+saveRDS(temperature_results, "temperature_results.rds")
+saveRDS(study_heading, "study_heading.rds")
+```
+
+我选择固定temperatures = 20
+
+```{r}
+temperature_results |>
+  mutate(
+    temperature = readr::parse_number(policy),
+    success_rate = successes / episodes
+  ) |>
+  ggplot(aes(x = temperature, y = success_rate)) +
+  geom_line(linewidth = 1, color = "#457B9D") +
+  geom_point(size = 3, color = "#E76F51") +
+  scale_x_log10(
+    breaks = c(0.1, 1, 5, 10, 25, 50, 100, 1000)
+  ) +
+  scale_y_continuous(
+    labels = scales::percent,
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Search Performance Across Softmax Temperatures",
+    x = "Temperature (log scale)",
+    y = "Success Rate"
+  ) +
+  theme_minimal()
+```
+
+## softmax = 20
+最终测试
+```{r}
+study_final <- run_study(
+  n_train = 100,
+  n_test = 100,
+  seed = 2026,
+
+  # Environment
+  train_stars = 50,
+  test_stars = 20,
+
+  # Reward
+  reward_step = -1,
+  reward_goal = 100,
+  gamma = 1,
+
+  # Training policy
+  train_epsilon = 1,
+
+  # Testing policy
+  test_temperature = 20,
+
+  # Models
+  models = c("Radius", "Heading", "Memory")
+)
+
+study_final$summary
+
+study_final$training |>
+  group_by(model) |>
+  summarise(
+    successes = sum(success),
+    success_rate = mean(success),
+    mean_steps = mean(steps),
+    entry_rate = mean(!is.na(first_entry)),
+    mean_unique_ring = mean(unique_ring_positions),
+    mean_revisit = mean(revisit_rate)
+  )
+```
+啊？我不能接受！这不合理！但我们确实找到了最好的模型，居然是允许重复探索且同时利用random walk的模型，天哪！
+最终模型只有距离和朝向！重复探索居然是有用的！？
+
+
+## 可视化
+```{r}
+plot_snake <- function(study, model = "Heading", episode = 1) {
+
+  # Replay a trained agent
+  path <- replay(study, model, episode) |>
+    mutate(step_id = row_number() - 1)
+
+  # Hidden target ring
+  ring <- tibble(
+    x0 = 0,
+    y0 = 0,
+    radius = c(95, 105)
+  )
+
+  ggplot(path, aes(x, y)) +
+
+    # Target ring boundaries
+    geom_circle(
+      data = ring,
+      aes(x0 = x0, y0 = y0, r = radius),
+      inherit.aes = FALSE,
+      color = "goldenrod",
+      linetype = "dashed",
+      linewidth = 0.8
+    ) +
+
+    # Movement trajectory
+    geom_path(
+      aes(color = step_id),
+      linewidth = 0.5,
+      alpha = 0.7
+    ) +
+
+    # Starting position
+    geom_point(
+      data = slice_head(path, n = 1),
+      color = "green3",
+      size = 3
+    ) +
+
+    # Final position
+    geom_point(
+      data = slice_tail(path, n = 1),
+      color = "red",
+      size = 3
+    ) +
+
+    scale_color_viridis_c(option = "turbo") +
+
+    coord_equal() +
+
+    labs(
+      title = paste(model, "Agent"),
+      subtitle = paste(
+        "Episode:", episode,
+        "| Steps:", nrow(path) - 1
+      ),
+      x = "X Coordinate",
+      y = "Y Coordinate",
+      color = "Step"
+    ) +
+
+    theme_minimal()
+}
+```
+
+```{r}
+plot_radius <- function(study, model = "Heading", episode = 1) {
+
+  path <- replay(study, model, episode) |>
+    mutate(
+      step_id = row_number() - 1,
+      radius = sqrt(x^2 + y^2)
+    )
+
+  ggplot(path, aes(step_id, radius)) +
+
+    # Hidden target region
+    annotate(
+      "rect",
+      xmin = -Inf,
+      xmax = Inf,
+      ymin = 95,
+      ymax = 105,
+      fill = "gold",
+      alpha = 0.2
+    ) +
+
+    geom_line(
+      color = "steelblue",
+      linewidth = 0.5
+    ) +
+
+    labs(
+      title = paste(model, "Radial Movement"),
+      subtitle = paste("Episode:", episode),
+      x = "Step",
+      y = "Distance from Origin"
+    ) +
+
+    theme_minimal()
+}
 ```
 
 ## Spatial Characteristics of Random Walk — 研究原始软边界。
 自身距离原点的距离。
+```{r}
+plot_snake(study_final, "Radius",sample(1:100, 1))
+```
+
+
 ## Learning Performance — 研究搜索成功率和行动成本。
 自身的相对运动朝向。
+```{r}
+plot_snake(study_final, "Heading",sample(1:100, 1))
+#plot_snake(study_final, "Heading", 49)
+#plot_snake(study_final, "Heading", 80)
+#plot_radius(study_final, "Heading", 49)
+```
 ## Emergence of Spatial Preference — 研究星环附近的探索行为是否自发形成。
 自己曾经访问过的信息
+```{r}
+plot_snake(study_final, "Memory", sample(1:100, 1))
+
+```
+
+
+```{r}
+study_final$testing |>
+  filter(model == "Heading", success) |>
+  mutate(
+    steps_after_entry = steps - first_entry
+  ) |>
+  select(
+    episode,
+    first_entry,
+    steps,
+    steps_after_entry,
+    unique_ring_positions
+  ) |>
+  arrange(steps_after_entry)
+```
+
+## 看看失败的
+```{r}
+failed_heading <- study_final$testing |>
+  filter(model == "Heading", !success) |>
+  arrange(desc(max_distance))
+
+failed_heading |>
+  select(
+    episode,
+    first_entry,
+    max_distance,
+    ring_occupancy,
+    unique_ring_positions,
+    revisit_rate
+  )
+```
+```{r}
+plot_snake(study_final, "Heading", 28	)
+```
 
 # Conclution
