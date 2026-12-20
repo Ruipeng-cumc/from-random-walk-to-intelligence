@@ -182,7 +182,17 @@ source("ring_walk.R")
 ring_check()
 ```
 ```{r}
-study <- run_study(n_train = 100, n_test = 10)
+study_v2 <- run_study(
+  n_train = 100,
+  n_test = 10,
+  seed = 9120,
+  alpha = 0.1,
+  gamma = 1,
+  train_epsilon = 1,
+  test_epsilon = 0.5,
+  reward_step = -1,
+  reward_goal = 10000
+)
 
 study$summary
 
@@ -197,12 +207,56 @@ study$training |>
 ```
 
 ```{r}
+source("ring_walk_v2.R")
+
+compare_policies(
+  study,
+  model = "Radius",
+  epsilons = c(0.1, 0.5, 1),
+  temperatures = c(1, 10, 100)
+)
+```
+
+
+尝试使用 softmax
+```{r}
 path <- replay(study, "Radius", 1)
 
 ggplot(path, aes(x, y)) +
   geom_path(linewidth = 0.3, alpha = 0.5) +
   coord_equal() +
   theme_minimal()
+```
+
+```{r}
+study_heading <- run_study(
+  n_train = 100,
+  n_test = 50,
+  train_stars = 50,
+  test_stars = 20,
+  train_epsilon = 1,
+  reward_goal = 100,
+  test_temperature = 100,
+  models = c("Heading")
+)
+
+
+study_heading$summary
+
+study_heading$training |>
+  summarise(
+    successes = sum(success),
+    success_rate = mean(success),
+    entry_rate = mean(!is.na(first_entry)),
+    mean_unique_ring = mean(unique_ring_positions)
+  )
+
+compare_policies(
+  study_heading,
+  model = "Heading",
+  epsilons = NULL,
+  temperatures = c(0.1, 1, 5, 10, 25, 50, 100, 1000)
+)
 ```
 
 ## Spatial Characteristics of Random Walk — 研究原始软边界。
