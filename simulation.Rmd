@@ -175,142 +175,35 @@ quantile(max_distances,
 那也就引出了下一个问题，如果我们在小蛇的Maximum Displacement Radius区域内放置一个目标，它应该如何改变自己的行动策略？我们循序渐进。
 
 现在区域change From a disk to a ring, for Better visualization
-## Random Policy Baseline
 ```{r}
-# step Setting
-n_episodes <- 100
-max_steps <- 10000
+# Load simulation engine
+source("ring_walk.R")
 
-
-# Reward & Goal
-gamma <- 1
-reward_step <- -1
-reward_goal <- 100
-
-# Object Setting
-target_radius <- sqrt(max_steps)
-
-target_pool <- expand_grid(
-  x = -ceiling(target_radius):ceiling(target_radius),
-  y = -ceiling(target_radius):ceiling(target_radius)
-) |> 
-  mutate(distance = sqrt(x^2 + y^2)) |> 
-  filter(distance <= target_radius, distance > 0)
-
-# Episode
-run_episode <- function(
-    target_pool,
-    max_steps,
-    gamma,
-    reward_step,
-    reward_goal
-) {
-
-  # Initialize environment
-  target <- target_pool %>% slice_sample(n = 1)
-
-  x <- 0
-  y <- 0
-  success <- FALSE
-  total_return <- 0
-  max_distance <- 0
-  
-  for (t in seq_len(max_steps)) {
-
-    # Policy: uniform random
-    action <- sample(1:4, size = 1)
-
-    # State transition
-    x <- x + directions[action, "dx"]
-    y <- y + directions[action, "dy"]
-    
-    # Update maximum displacement
-    max_distance <- max(max_distance, sqrt(x^2 + y^2))
-    
-    # Check goal
-    success <- (x == target$x && y == target$y)
-
-    # Reward
-    reward <- if (success) {
-      reward_goal
-    } else {
-      reward_step
-    }
-
-    # Discounted return
-    total_return <- total_return +
-      gamma^(t - 1) * reward
-
-    # Terminal condition
-    if (success) {
-      break
-    }
-  }
-
-  tibble(
-    target_x = target$x,
-    target_y = target$y,
-    target_distance = target$distance,
-    final_x = x,
-    final_y = y,
-    steps = t,
-    success = success,
-    total_return = total_return,
-    
-    max_distance = max_distance,
-    outside_rms = max_distance > sqrt(max_steps),
-    outside_soft = max_distance > 191.0105
-  )
-}
+ring_check()
 ```
-
-## Preliminary Results
 ```{r}
-set.seed(9120)
+study <- run_study(n_train = 100, n_test = 10)
 
-search_results <- map_dfr(
-  seq_len(n_episodes),
-  ~ run_episode(
-    target_pool = target_pool,
-    max_steps = max_steps,
-    gamma = gamma,
-    reward_step = reward_step,
-    reward_goal = reward_goal
-  ),
-  .id = "episode"
-)
+study$summary
 
-search_results %>%
+study$training |>
+  group_by(model) |>
   summarise(
-    n_episodes = n(),
     n_success = sum(success),
-    n_failure = sum(!success),
     success_rate = mean(success),
-    mean_steps_success = mean(steps[success]),
-    mean_steps_overall = mean(steps),
-    mean_return = mean(total_return)
+    entry_rate = mean(!is.na(first_entry)),
+    mean_max_distance = mean(max_distance)
   )
-
-search_results %>%
-  summarise(
-    n_outside_rms = sum(outside_rms),
-    rate_outside_rms = mean(outside_rms),
-    n_outside_soft = sum(outside_soft),
-    rate_outside_soft = mean(outside_soft)
-  )
-
-search_results %>%
-  count(success, outside_rms)
-
-search_results %>%
-  filter(success) %>%
-  select(episode, target_distance, steps,
-         max_distance, outside_rms) %>%
-  arrange(steps)
 ```
-9%啊……这还只是在100半径内
-36 在只有target_distance走了7000多步，现在问题是，这并非真的机器学习过程, reward没有被真的利用，依旧随机。
 
+```{r}
+path <- replay(study, "Radius", 1)
+
+ggplot(path, aes(x, y)) +
+  geom_path(linewidth = 0.3, alpha = 0.5) +
+  coord_equal() +
+  theme_minimal()
+```
 
 ## Spatial Characteristics of Random Walk — 研究原始软边界。
 自身距离原点的距离。
