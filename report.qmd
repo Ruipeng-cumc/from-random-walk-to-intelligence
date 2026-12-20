@@ -1,0 +1,419 @@
+---
+execute:
+  echo: false
+  message: false
+format:
+  typst:
+    papersize: us-letter
+    fontsize: 12pt
+    mainfont: Cambria
+    margin:
+      x: 0.92in
+      y: 0.88in
+    keep-typ: false
+---
+
+```{r prepare-data}
+# Keep the three study files next to report.qmd and render with Quarto.
+# Only base R and knitr are needed. No training or external scripts run here.
+training_budgets <- c(200, 500, 1000)
+agent_names <- c("Heading", "Memory")
+curve_colors <- c("#176683", "#BF501F")
+format_count <- function(x) formatC(x, format = "f", digits = 0, big.mark = ",")
+
+read_validation <- function(budget) {
+  study <- readRDS(sprintf("study_%d.rds", budget))
+  results <- study$testing
+  results <- results[results$model %in% agent_names, ]
+  # Match agents by episode even if the archive stores the rows in another order.
+  results <- results[order(results$model, results$episode), ]
+  stopifnot(all(table(results$episode, results$model) == 1),
+            length(unique(results$episode)) == 100)
+  results
+}
+
+validation <- lapply(training_budgets, read_validation)
+names(validation) <- as.character(training_budgets)
+
+summarize_agent <- function(episodes) {
+  data.frame(
+    hits = sum(episodes$success),
+    entries = sum(!is.na(episodes$first_entry)),
+    mean_steps = mean(episodes$steps),
+    revisit_rate = mean(episodes$revisit_rate),
+    success_rate = mean(episodes$success),
+    median_entry = median(episodes$first_entry, na.rm = TRUE),
+    median_after_entry = median(episodes$steps - episodes$first_entry, na.rm = TRUE)
+  )
+}
+
+agent_summary <- do.call(rbind, lapply(training_budgets, function(budget) {
+  results <- validation[[as.character(budget)]]
+  do.call(rbind, lapply(agent_names, function(agent) {
+    episodes <- results[results$model == agent, ]
+    data.frame(training = budget, agent = agent, summarize_agent(episodes))
+  }))
+}))
+
+paired_counts <- function(results) {
+  heading_hit <- results$success[results$model == "Heading"]
+  memory_hit <- results$success[results$model == "Memory"]
+  c(sum(heading_hit & memory_hit), sum(heading_hit & !memory_hit),
+    sum(!heading_hit & memory_hit), sum(!heading_hit & !memory_hit))
+}
+paired_results <- t(vapply(validation, paired_counts, numeric(4)))
+
+memory_runs <- subset(validation[["1000"]], model == "Memory")
+coverage <- memory_runs$unique_ring_positions
+coverage_cutoff <- round(mean(coverage))
+early_hit <- memory_runs$success & coverage <= coverage_cutoff
+late_hit <- memory_runs$success & coverage > coverage_cutoff
+coverage_groups <- list(coverage[early_hit], coverage[late_hit],
+                        coverage[!memory_runs$success], coverage)
+
+# The first walk and the subsequent Monte Carlo runs share one random stream.
+set.seed(9120)
+steps_per_walk <- 10000L
+step_x <- c(0L, 0L, -1L, 1L)
+step_y <- c(1L, -1L, 0L, 0L)
+
+simulate_walk <- function() {
+  directions <- sample.int(4, steps_per_walk, replace = TRUE)
+  x <- c(0L, cumsum(step_x[directions]))
+  y <- c(0L, cumsum(step_y[directions]))
+  list(x = x, y = y, radius = sqrt(x^2 + y^2))
+}
+
+walk <- simulate_walk()
+peak_index <- which.max(walk$radius)
+rms_radius <- sqrt(steps_per_walk)
+max_radii <- replicate(10000, max(simulate_walk()$radius))
+boundary_95 <- unname(quantile(max_radii, 0.95))
+
+# Count lattice sites in the closed annulus. Targets are sampled without replacement.
+grid <- expand.grid(x = -105:105, y = -105:105)
+radius_squared <- grid$x^2 + grid$y^2
+ring_size <- sum(radius_squared >= 95^2 & radius_squared <= 105^2)
+hit_probability <- function(cells, targets) {
+  log_miss <- lchoose(ring_size - cells, targets) - lchoose(ring_size, targets)
+  -expm1(log_miss)
+}
+expected_rank <- (ring_size + 1) / (20 + 1)
+
+# The discussion interprets these particular runs. Flag changed inputs before
+# publishing an old interpretation alongside new numbers.
+stopifnot(
+  all(agent_summary$hits == c(94, 74, 97, 88, 93, 97)),
+  all(agent_summary$entries == c(100, 87, 100, 94, 100, 100)),
+  all(agent_summary$median_entry[1:2] == c(908, 3501)),
+  all(lengths(coverage_groups) == c(67, 30, 3, 100)),
+  all(coverage[!memory_runs$success] > coverage_cutoff),
+  all(memory_runs$steps[!memory_runs$success] == 10000),
+  all(paired_results[, 2] == c(24, 11, 3)),
+  all(paired_results[, 3] == c(4, 2, 7)),
+  ring_size == 6288, round(expected_rank, 2) == 299.48,
+  peak_index - 1 == 8373, round(max(walk$radius), 2) == 217.28
+)
+
+# Figures share a palette and axis style.
+plot_layout <- function(columns = 1) {
+  par(mfrow = c(1, columns), mar = c(3.4, 3.6, 1.6, 0.7),
+      mgp = c(2, 0.5, 0), tcl = -0.22, las = 1, cex = 0.93, fg = "#344459")
+}
+```
+
+```{=typst}
+#set par(leading: 0.55em, spacing: 0.85em, justify: false)
+#set page(header: context [#text(size:9pt,fill:rgb("#176683"))[P9120   /   TOPICS IN STATISTICAL LEARNING #h(1fr) RUIPENG]],footer: context [#text(size:9pt,fill:rgb("#176683"))[RANDOM WALK   /   REINFORCEMENT LEARNING #h(1fr) #counter(page).display()]])
+#show heading: it => block(above: 0.85em, below: 0.5em, text(font:"Calibri",fill:rgb("#165977"),size:if it.level == 1 {19pt} else {14pt},weight:"bold",it.body))
+```
+
+# From Random Walk to Goal-Directed Behavior
+
+*An exploratory study of tabular Q-learning*
+
+## 1. Introduction and the random walk baseline
+
+In an undergraduate stochastic processes course, one of the first classes that made me want to study statistics, I watched a small snake wander across an HTML page. I had a simple simulation and a conjecture I could barely articulate. The snake could travel thousands of steps and still seem confined to a small neighborhood. I called it a *soft boundary*. Years later, I came back to find out what that phrase could mean.
+
+When I revisited the project, my first simulated path surprised me. After 8,373 of its 10,000 steps, the snake was 217.28 units from home. It ended closer, at 179.27. The distinction between the endpoint and the farthest excursion became the starting point for this study.
+
+## Two distances for the same walk
+
+Let $X_i$ be independent unit steps, each equally likely to point north, south, east or west. Write $S_k=\sum_{i=1}^k X_i$. Since each step has mean zero, the expected cross terms vanish. The familiar square-root rule [1] follows in the plane as well:
+
+$$
+E\|S_n\|^2 = \sum_{i=1}^n E\|X_i\|^2
++ 2\sum_{i<j} E(X_i\cdot X_j)=n.
+$$
+
+At 10,000 steps, the root mean square endpoint distance is 100. A walker could reach 10,000 by moving straight throughout, although that outcome is extraordinarily unlikely. The number 100 describes the scale of the endpoint. It places no ceiling on the path.
+
+What I remembered from watching the snake was the space it occupied over the entire run. For that question I needed $M_n=\max_{0\leq k\leq n}\|S_k\|$. In my original Monte Carlo experiment with 10,000 independent walks, `r sprintf('%.2f%%', 100 * mean(max_radii >= rms_radius))` reached radius 100. The estimated 95th percentile of $M_n$ was `r sprintf('%.2f', boundary_95)`. Only `r sprintf('%.2f%%', 100 * mean(max_radii >= max(walk$radius)))` reached at least as far as my first walk (Figure 1).
+
+There is a tempting shortcut here. I could draw a circle containing 95% of the positions along my first path. That circle would tell me where this particular snake spent most of its time. It would say little about the chance that another snake ever leaves the circle. Taking one maximum from each simulated walk gives each walk one vote, however long it lingers near the edge.
+
+I finally had a definition for my soft boundary. A circle of radius about 191 contained roughly 95% of **whole paths** over this particular time horizon. My very first path left it and came back. Had I looked only at its endpoint, I would have missed the excursion that prompted the question.
+
+
+
+## Research question
+
+Could a walker trained entirely through random actions learn to search a region at a meaningful distance from home? I examine how the answer depends on the information available at each decision and the amount of experience used to estimate action values. The distinction between reaching a region and exploring it motivates two separate outcomes, entry and success.
+
+{{< pagebreak >}}
+
+# 2. Experimental design
+
+When we covered reinforcement learning in class, I wanted to give the snake a goal without giving it a fixed destination. If the star were always in the same place, the snake could learn the same route every time. I wanted to see what it could learn when the stars moved between episodes.
+
+I first scattered stars throughout a disk of radius 100. In early trials I had trouble telling a purposeful search from a lucky encounter near the start. The idea that helped me redesign the task came from planetary habitable zones. What if the stars could appear anywhere within a narrow band around the origin?
+
+## A target ring with no reward for entry
+
+I kept 100 as the center of the ring. I had considered putting it at the 95% boundary, but only about one walk in twenty reached that far in the original experiment. Radius 100 offered a more accessible starting point for studying search. The new movement rule changes the distribution of paths, so the earlier 62.48% is a design reference only.
+
+The snake starts at the origin with a random heading. At each step it turns left, continues straight or turns right, then moves one unit. It cannot immediately reverse. Stars occupy distinct lattice sites drawn uniformly from the annulus $95\leq r\leq105$. They stay fixed and hidden within an episode. The snake earns $+100$ on contact with any star and $-1$ on every other step. The episode ends at a hit or after 10,000 steps. Crossing into the ring earns nothing.
+
+## State representations and the comparison policy
+
+My prior ranking was Memory, Heading, Radius, then Random. Random samples the same three actions uniformly and serves as the conceptual baseline. **Radius** records distance in six-unit bins, with a separate origin and a pooled outer bin. **Heading** adds one of eight angular sectors describing the direction of travel relative to the outward radius. Inside the ring’s inner boundary, it can distinguish an outward trip from a return toward the origin.
+
+**Memory** also knows whether the cells to its left, ahead and to its right have been visited during this episode. I thought this would be especially valuable. A cell the snake has already crossed cannot contain a star, or the episode would have ended. Yet crossing that cell again may be the shortest route to unexplored territory. I left the cost of a revisit at one point, just like any other unsuccessful move.
+
+## How many values must each agent estimate?
+
+Radius has 51 distance bins including overflow, plus a separate origin. Heading subdivides each non-origin bin into eight sectors. Memory distinguishes eight binary visit patterns for each Heading row, including the origin. The allocated row counts are therefore
+
+$$
+52,\qquad 1+51\times 8=409,\qquad 409\times 2^3=3{,}272.
+$$
+
+With three actions per row, the tables contain 156, 1,227 and 9,816 entries. These counts describe storage. They do not imply that every combination occurs equally often.
+
+These observations compress the environment. Two identical observations can conceal different star layouts and different search histories. I therefore treat the tables as an exploratory approximation to decision-making under partial observation.
+
+{{< pagebreak >}}
+
+# 3. Q-learning and policy evaluation
+
+An early tie helped me separate training performance from policy evaluation. Radius and Heading each found a star in 67 of 100 training episodes. I had set the training exploration probability to one. Every action had been sampled uniformly, and the agents shared the same scenarios and action seeds. The choice of state representation could influence what they learned from the walk, but it had no say in where they went during training.
+
+## How a hit changes the table
+
+I used tabular Q-learning [2]. Each row corresponds to an observation $s$, and the three columns correspond to possible actions. Starting from zero, I updated only the chosen entry after observing the reward $r$ and the next observation $s'$:
+
+$$
+Q(s,a)\leftarrow Q(s,a)+0.1\,[r+\gamma\max_b Q(s',b)-Q(s,a)].
+$$
+
+I used $\gamma=1$ and set the continuation term to zero at a hit or timeout. The maximum in the update lets the table estimate the value of a good next action even when the actual next move is random. A hit changes the last entry immediately. Earlier choices can benefit through later updates that use those improved estimates. With compressed observations, a fixed learning rate and finite training, I cannot assume convergence to an optimal policy.
+
+## Action selection with a frozen table
+
+To see what the snake had learned, I froze the table. In early $\epsilon$-greedy trials I often watched the snake circle back on itself. I tried softmax so that the chance of taking an alternative action would depend on how close its value was to the best one:
+
+$$
+P(a\mid s)=\frac{\exp(Q(s,a)/\tau)}{\sum_b\exp(Q(s,b)/\tau)}.
+$$
+
+A high temperature $\tau$ makes the three actions nearly equiprobable. A low one favors the largest entry. The pilot changed several settings, so I treat the loops as motivation for the switch. I did not isolate the effect of softmax in a controlled comparison.
+
+## Training, validation and testing
+
+In the initial study I trained for 100 episodes with 50 stars (seed 2026), compared temperatures on 100 validation scenarios with 20 stars (2027), and used 100 separate test scenarios (9121). I selected 20 for Radius and 10 for Heading and Memory. My notes record Heading as the test leader. I use that observation to motivate the follow-up study. All numerical results in Section 4 come from saved follow-up validation episodes, separate from that original test.
+
+
+
+I counted a hit by step 10,000 as success. Entry required only that the snake reach the ring. I measured first-entry time among entrants and included failures at the full step limit in mean duration. These conventions distinguish slow progress from failure to enter.
+ 
+{{< pagebreak >}}
+
+# 4. Results across training budgets
+
+Memory could, in principle, reproduce Heading by taking the same action distribution for every visit pattern. I had quietly assumed that learning those eight copies would be as easy as learning one. In fact, the table has 3,272 rows instead of 409. A successful move with three unvisited neighbors updates just one row. The other seven patterns receive no direct update from that move.
+
+I returned to Heading and Memory with separate fits at 200, 500 and 1,000 training episodes. Each used 50 training stars and temperature 10 for evaluation. I compared all six fits on the same 100 validation scenarios with 20 stars. Generating different batch sizes changes the random draws for headings and stars, even with the same seed. Figure 3 therefore connects separate fits, rather than snapshots of a single training run.
+
+## Entry and search success (Table 1)
+
+After 200 episodes, Heading succeeded 94 times and Memory 74 times. I expected the difference to come from how they explored the ring. Yet Memory never even reached it in 13 scenarios. Among episodes with entry, its median time to first entry was 3,501 steps, compared with 908 for Heading. Much of the difficulty appeared before the snake could encounter a star.
+
+At 500 episodes the success gap narrowed to nine points. At 1,000 both agents entered the ring every time. Heading still reached it sooner by the median, but Memory found 97 stars to Heading’s 93. Pairing outcomes by scenario made that apparent reversal easier to judge. They both succeeded in 90 cases. Memory alone succeeded in seven and Heading alone in three. The lead rests on just ten disagreements.
+
+## Did local memory reduce revisits?
+
+I also expected Memory to avoid old cells. Its mean revisit rate fell from 57.6% to 46.4% across the smallest and largest budgets, yet Heading finished at 45.5%. The episode-wide average cannot tell me whether Memory preferred a fresh cell when offered a choice. Early success also cuts off opportunities to revisit cells.
+
+## How could 292 distinct cells yield 97 hits in 100 episodes?
+
+After 1,000 training episodes, Memory visited an average of `r sprintf('%.2f', mean(coverage))` distinct ring cells per validation episode. I initially read that average as a search budget. But a hit ended the episode immediately, while a snake that missed could keep looking until step 10,000.
+
+The episode records reveal the difference (Table 3). Memory found a star within its first 292 distinct ring cells in 67 episodes. In all 33 remaining episodes it searched beyond 292 cells, finding a star in 30 more. A cap of 292 cells would have cut the observed success rate from 97% to 67%. Early hits pulled the mean down, while the three timeouts averaged 1,049 distinct cells each.
+
+## What the paired outcomes add
+
+Heading alone solved 24 scenarios at 200 episodes and 11 at 500. Memory alone solved four and two, respectively (Table 2). As both policies approached high success rates, fewer scenarios distinguished them. The four-point lead at the largest budget is a weak basis for declaring a winner.
+
+{{< pagebreak >}}
+
+# 5. Discussion and limitations
+
+## More targets change the task
+
+I added stars to make positive rewards more frequent. How much difference could this make for exactly the same path?
+
+The ring contains $N=6{,}288$ lattice sites. Consider a fixed path, chosen independently of the targets, that would visit $m$ distinct ring sites if allowed to continue. With $K$ targets sampled uniformly without replacement, a miss requires all targets to lie among the other $N-m$ sites. Thus
+
+$$
+P(\text{at least one hit})=1-\frac{\binom{N-m}{K}}{\binom{N}{K}}.
+$$
+
+For 100 sites, the probability rises from 27.5% with 20 targets to 55.3% with 50 (Figure 2). More targets can shorten the search and reduce experience with long trajectories. Increasing target density therefore differs from extending training.
+
+## A stopping-time benchmark
+
+With 20 targets and a fixed budget of 292 distinct sites, the formula gives `r sprintf('%.1f%%', 100 * hit_probability(coverage_cutoff, 20))`. The comparable sample fraction is 67%, the fraction that hit by site 292. The 97% figure includes later hits.
+
+Now imagine examining all sites in an order independent of target placement until the first hit. Its rank $T$ follows a negative hypergeometric law when the successful draw is counted. The $K$ targets divide the $N-K$ empty sites into $K+1$ exchangeable gaps. Adding one to the expected length of the first gap gives
+
+$$
+E[T]=1+\frac{N-K}{K+1}=\frac{6{,}289}{21}\approx299.48.
+$$
+
+This benchmark counts distinct sites, not movement steps. The observed mean of 291.71 includes three searches cut short by the step limit, so it cannot establish how efficiently Memory navigated.
+
+## What the comparison can establish
+
+I chose distance bins, angle sectors and local visit indicators by intuition. A bin can straddle the ring boundary, and observations can hide different histories. Memory’s larger table may explain its slow start. To assess this, I would repeat training across seeds, save checkpoints and evaluate on new layouts with fewer stars.
+
+Heading reached high validation success with limited experience. Memory improved most across budgets. I began by asking how far a snake could wander. I ended up asking how much of that journey it needed to remember.
+
+{{< pagebreak >}}
+
+```{=typst}
+#set table(inset: (x: 13pt, y: 1.8pt))
+#set par(spacing: 0.55em)
+```
+
+# Figures 1–2. Distance and target density
+
+```{r walk, fig.width=8, fig.height=3.8, dpi=240, out.width="100%", fig.align="center"}
+plot_layout(2)
+plot(walk$x, walk$y, type = "l", asp = 1, col = curve_colors[1],
+     xlim = c(-213, 213), ylim = c(-222, 222), bty = "n",
+     xlab = "East / west", ylab = "North / south")
+symbols(0, 0, circles = boundary_95, inches = FALSE, add = TRUE,
+        fg = curve_colors[2], lwd = 2)
+symbols(0, 0, circles = rms_radius, inches = FALSE, add = TRUE,
+        fg = "grey45", lty = 2)
+points(walk$x[peak_index], walk$y[peak_index], pch = 19, col = curve_colors[2])
+
+plot(0:steps_per_walk, walk$radius, type = "l", col = curve_colors[1],
+     xlab = "Step", ylab = "Distance", bty = "l",
+     ylim = c(0, max(walk$radius) * 1.12))
+abline(h = rms_radius, lty = 2)
+abline(h = boundary_95, col = curve_colors[2], lwd = 2)
+points(peak_index - 1, walk$radius[peak_index], pch = 19, col = curve_colors[2])
+```
+
+**Figure 1. One walk, two views.** The dashed line marks the RMS endpoint distance of 100. Orange marks the empirical 95% whole-path radius of `r sprintf('%.2f', boundary_95)` and the farthest point. The path uses seed 9120.
+
+
+```{r density, fig.width=8, fig.height=3, dpi=240, out.width="100%", fig.align="center"}
+plot_layout()
+cells <- 0:650
+target_counts <- c(20, 50)
+probabilities <- sapply(target_counts, function(targets) hit_probability(cells, targets))
+matplot(cells, 100 * probabilities, type = "n", bty = "l", ylim = c(0, 100),
+        xlab = "Distinct ring cells on a fixed path", ylab = "Hit probability (%)")
+abline(h = seq(0, 100, 20), col = "grey90")
+abline(v = 100, col = "grey60", lty = 3)
+matlines(cells, 100 * probabilities, lwd = 2.5, lty = 1:2, col = curve_colors)
+points(c(100, 100), 100 * probabilities[cells == 100, ], pch = 19, col = curve_colors)
+legend("bottomright", paste(target_counts, "targets"), col = curve_colors,
+       lwd = 2.5, lty = 1:2, bty = "n")
+```
+
+**Figure 2.** Exact hit probabilities for a path independent of target placement. At the dotted line, the same 100 distinct sites give a 27.5% chance of encountering one of 20 targets and a 55.3% chance of encountering one of 50. These are design calculations, not empirical agent success rates.
+
+{{< pagebreak >}}
+
+# Validation outcomes by training budget
+
+```{r budget, fig.width=8, fig.height=3.3, dpi=240, out.width="100%", fig.align="center"}
+plot_layout(2)
+plot_by_budget <- function(values, limits, heading) {
+  # Each row is a training budget, each column an agent.
+  series <- matrix(values, ncol = length(agent_names), byrow = TRUE)
+  matplot(training_budgets, series, type = "n", xaxt = "n", bty = "l",
+          ylim = limits, xlab = "Training episodes", ylab = "")
+  axis(1, training_budgets)
+  abline(h = axTicks(2), col = "grey90")
+  matlines(training_budgets, series, type = "o", pch = c(16, 17),
+           lty = 1:2, col = curve_colors, lwd = 2)
+  title(heading, adj = 0)
+}
+plot_by_budget(100 * agent_summary$success_rate, c(70, 100), "Success (%)")
+plot_by_budget(agent_summary$median_entry, c(0, 4000), "Median steps to entry")
+```
+
+**Figure 3.** Heading (blue circles) and Memory (orange triangles) on identical validation scenarios. The right panel includes only episodes that reached the ring.
+
+**Table 1.** Each row summarizes 100 validation episodes. Steps include timeouts. Revisit is the mean within-episode fraction of moves to previously visited cells.
+
+```{r table-1, results="asis"}
+summary_table <- with(agent_summary, data.frame(
+  training = format_count(training), agent, hits, entries,
+  steps = format_count(mean_steps), revisit = sprintf("%.1f%%", 100 * revisit_rate)
+))
+knitr::kable(summary_table, format = "pipe", align = "rlrrrr", row.names = FALSE,
+             col.names = c("Training", "Agent", "Hits", "Entries", "Mean steps", "Revisit"))
+```
+
+**Table 2.** Paired hits on the same 100 scenarios. The middle two columns of outcomes show the cases where only one policy succeeded.
+
+```{r table-2, results="asis"}
+pair_table <- data.frame(training = format_count(training_budgets), paired_results)
+knitr::kable(pair_table, format = "pipe", align = "rrrrr", row.names = FALSE,
+             col.names = c("Training", "Both", "Heading only", "Memory only", "Neither"))
+```
+
+**Table 3.** Memory after 1,000 training episodes. Each cell counts once per episode, including the cell containing the first star. The cutoff of 292 is the rounded sample mean.
+
+```{r table-3, results="asis"}
+coverage_table <- data.frame(
+  outcome = c(paste("Hit by cell", coverage_cutoff), paste("Hit after cell", coverage_cutoff),
+              "Timeout", "**All episodes**"),
+  episodes = lengths(coverage_groups),
+  total = format_count(vapply(coverage_groups, sum, numeric(1))),
+  average = formatC(vapply(coverage_groups, mean, numeric(1)),
+                    format = "f", digits = 2, big.mark = ",")
+)
+knitr::kable(coverage_table, format = "pipe", align = "lrrr", row.names = FALSE,
+             col.names = c("Outcome", "Episodes", "Total cells", "Mean cells"))
+```
+
+# References
+
+\[1\] [Random Walks](https://web.mit.edu/kardar/www/teaching/projects/chemotaxis%28AndreaSchmidt%29/random.htm). MIT, online teaching project on chemotaxis.
+
+\[2\] Watkins, C. J. C. H., & Dayan, P. (1992). [Q-learning](https://doi.org/10.1007/BF00992698). *Machine Learning, 8*, 279–292.
+
+{{< pagebreak >}}
+
+```{=typst}
+#set par(spacing: 1em)
+```
+
+# Acknowledgment of Generative AI Use
+
+The author would like to acknowledge the use of ChatGPT and Codex, generative AI tools developed by OpenAI, in the preparation of this project.
+
+These tools were used to assist with brainstorming, clarification of theoretical concepts, code generation and debugging, visualization, and computational optimization. AI was also used as a discussion aid when considering methodological choices and evaluating potential explanations for unexpected simulation results.
+
+For report preparation, AI assistance was used to organize research notes, translate the author's original writing from Chinese into English, and improve language clarity.
+
+The author made the final research decisions and takes responsibility for the code, analysis, and conclusions presented in this report.
+
+All AI-assisted code was manually reviewed and tested by the author. The complete computational workflow, including simulation, model training, evaluation, and visualization, is available in the accompanying GitHub repository for transparency and reproducibility.
