@@ -1,0 +1,28 @@
+<main>
+<header><b><i>&#9678;</i> ORBIT</b><span>P9120 &nbsp; / &nbsp; INTERACTIVE STUDY</span><a href="#notes">How it works &#8600;</a></header>
+<section>
+<div class="map">
+<div class="top"><span id="status">&#9679; PAUSED</span><button id="seed" title="Generate a new scenario"></button></div>
+<canvas width="1400" height="1400" aria-label="Simulated path and star ring"></canvas>
+<div class="key"><span>&#9679; Path</span><span>&#10022; Target</span><span>&#9678; R 95&#8211;105</span></div>
+<div class="bar"><button id="play">&#9654; Play</button><button id="reset" aria-label="Reset to origin">&#8634;</button><input id="seek" aria-label="Step" type="range" min="0" max="10000"><select id="speed" aria-label="Steps per second"><option value="30">30/s</option><option value="240" selected>240/s</option><option value="1000">1k/s</option><option value="5000">5k/s</option></select></div>
+</div>
+<aside>
+<small>01 &nbsp; / &nbsp; SEARCH SIMULATOR</small>
+<h1>Finding the ring</h1>
+<p>Can a walker learn where to search? Give it 10,000 steps to find a star it cannot see.</p>
+<label>Agent</label>
+<div id="agents"><button>Random</button><button>Radius</button><button>Heading</button><button>Memory</button></div>
+<p id="hint"></p>
+<label for="epoch">Training episodes <strong id="ep"></strong></label><input type="range" id="epoch" min="0" value="18" max="18">
+<label for="stars">Stars in the ring <strong id="ns"></strong></label><input type="range" id="stars" min="1" max="50" value="20">
+<div id="metrics"></div>
+<button id="new">New scenario &nbsp; &#8599;</button>
+</aside>
+</section>
+<article id="notes"><small>02 &nbsp; / &nbsp; FIELD NOTES</small><h2>From random walk to goal-directed behavior</h2>
+<div class="notes"><p><b>Compare fairly</b>Switch agents or training stages to replay the same layout, initial heading and random draws. Adding stars keeps the existing ones. New scenario changes all three. The opening view is paused partway through a run. Rewind to see the first move.</p>
+<p><b>Read the orbit</b>Every step turns left, continues ahead or turns right. The gold stars are visible only to you. Crossing the band earns nothing. Finding a star ends the run. Coverage counts distinct ring cells, including the winning cell. The map zooms out to keep the path in view.</p>
+<p><b>Trace the training</b>All checkpoints replay one 1,000-episode training sequence with 50 stars. Radius was reconstructed from those same moves. The paper&#8217;s 200 and 500 runs were fitted separately. Softmax uses &#964; = 20 for Radius and 10 for Heading and Memory. Browser scenarios use a separate random generator.</p></div>
+</article><footer>RUIPENG &nbsp; / &nbsp; P9120 <a href="#">Back to top &#8593;</a></footer>
+</main>

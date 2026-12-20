@@ -1,0 +1,17 @@
+---
+title: "Orbit"
+---
+
+```{r, echo=FALSE,results='asis'}
+inline <- function(path) cat(readLines(path, warn=FALSE,encoding="UTF-8"),sep="\n")
+cat("\n```{=html}\n<style>\n")
+inline("lab.css")
+cat("</style>\n")
+inline("panel.html")
+cat("<script>\nconst tables=")
+inline("tables.json")
+cat(";\n")
+inline("engine.js")
+inline("app.js")
+cat("\n</script>\n```\n")
+```

@@ -1,0 +1,10 @@
+name: "orbit"
+output_dir: "docs"
+exclude: ["*.rds", "*.bin", "*.json", "*.R", "*.cjs", "*.js", "*.css", "shell.html", "panel.html", "verify.cjs", "*.png", "README.md"]
+output:
+  html_document:
+    template: shell.html
+    theme: null
+    mathjax: null
+    self_contained: false
+    highlight: null
