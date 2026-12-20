@@ -6,9 +6,21 @@ output:
     toc: true
     toc_float: true
     code_folding: show
+
+params:
+  rerun_original: false
+  run_sparsity: false
 ---
 
-```{r}
+# Research question
+
+How far does a random walker travel from its starting point, and can an agent learn to search a region at that distance? I first measure the largest displacement along a walk. I then separate two parts of the search task: reaching a ring of hidden targets and finding a target after entry.
+
+**How to use this notebook.** The default report reads the three saved studies in Section 6. It skips the long simulations and displays their code. Set `rerun_original` to `true` to reproduce Sections 1–5 in full. Set `run_sparsity` to `true` to evaluate the saved agents in Section 7 without retraining. These switches control knitting. Running a chunk manually executes its code.
+
+Install tidyverse and ggforce before knitting. Keep the two engine scripts and the three `study_*.rds` files beside this notebook. The pilot uses the first engine. All later analyses use version 2.
+
+```{r setup, message=FALSE}
 library(tidyverse)
 library(ggforce)
 set.seed(9120)
@@ -16,9 +28,10 @@ set.seed(9120)
 theme_set(theme_minimal())
 ```
 
-# Simple Random Walk
+# 1. How far does a random walk travel?
 
-## 1.1 Define the movement
+## 1.1 Four possible moves
+
 ```{r}
 directions <- matrix(
   c( 0,  1,
@@ -35,8 +48,8 @@ rownames(directions) <- c("Up", "Down", "Left", "Right")
 directions
 ```
 
+## 1.2 Simulate a walk
 
-## 1.2 Define the random walk function
 ```{r}
 random_walk <- function(n_steps) {
 
@@ -56,16 +69,14 @@ random_walk <- function(n_steps) {
 }
 ```
 
-## Simple Random Walk
-```{r}
-set.seed(9120) # mark this if want it to be completely random
+## 1.3 A single 10,000-step path
 
-walk_1 <- random_walk(n_steps = 10000) |> 
+Based on an observation from my undergraduate studies, I expected the walker to stay close to the origin relative to the total distance traveled.
+
+```{r example-walk}
+set.seed(9120)
+walk_1 <- random_walk(n_steps = 10000) |>
   mutate(distance = sqrt(x^2 + y^2))
-
-
-
-
 
 # Visualization
 ggplot(walk_1, aes(x = x, y = y)) +
@@ -88,21 +99,21 @@ ggplot(walk_1, aes(x = x, y = y)) +
     y = "Y coordinate"
   )
 ```
-## Monte Carlo Simulation
-1. Initial Hypothesis： 根据本科时期的观察，预期随机游走会集中在起点附近。
 
-```{r}
-# set.seed(9120)
+## 1.4 Two reference circles
 
+For a simple random walk of $n$ unit steps, the root mean square (RMS) distance at the final step is $\sqrt{n}$. The second circle uses the 95th percentile of distances along this one path. It describes where the walker spent its time. Neither circle bounds the entire walk.
+
+```{r reference-circles}
 r_theoretical <- sqrt(max(walk_1$step)) # RMS distance
 
-r_soft <- quantile(walk_1$distance, 0.95) # 95% endpoint radius
+r_soft <- quantile(walk_1$distance, 0.95) # Within-path 95th percentile
 
 boundaries <- tibble(
   x0 = 0,
   y0 = 0,
   radius = c(r_theoretical, r_soft),
-  boundary = c("Theoretical RMS", "Empirical 95%")
+  boundary = c("Theoretical RMS", "Within-path 95th percentile")
 )
 
 ggplot(walk_1, aes(x = x, y = y)) +
@@ -126,7 +137,7 @@ ggplot(walk_1, aes(x = x, y = y)) +
   scale_color_manual(
     values = c(
       "Theoretical RMS" = "steelblue",
-      "Empirical 95%" = "orange"
+      "Within-path 95th percentile" = "orange"
     )
   ) +
   coord_equal() +
@@ -139,49 +150,61 @@ ggplot(walk_1, aes(x = x, y = y)) +
   )
 ```
 
-Unexpected Observation： 第一次模拟中，小蛇明显偏离起点，甚至远远超过 RMS 半径和95% endpoint radius。
-倒霉说是。
+The first path extended beyond both circles. How unusual was its farthest point?
+
 ```{r}
 walk_1 %>%
   slice_max(distance, n = 1, with_ties = FALSE)
 ```
-## Initial result: why out of the Boundary?
-```{r}
 
-n_sim <- 10000 
+## 1.5 Maximum displacement across 10,000 walks
+
+For each independent walk, record the largest distance from the origin over all 10,000 steps. Compare this maximum with the example path’s maximum and with the RMS endpoint distance of 100.
+
+```{r, eval=params$rerun_original}
+
+n_sim <- 10000
 
 max_distances <- replicate(n_sim, {
   walk <- random_walk(n_steps = 10000)
   max(sqrt(walk$x^2 + walk$y^2))
 })
 
-
 mean(max_distances >= max(walk_1$distance))
 mean(max_distances >= 100)
-
-
 
 quantile(max_distances,
          probs = c(0.5, 0.9, 0.95, 0.99))
 ```
-10000次中达到这个距离的概率为1.68%，达到Theoretical RMS的概率为62.48%
 
-不过从统计显著性上来说，根据 10,000 次独立模拟，我们估计一条运行 10,000 步的小蛇，有约 95% 的概率在整个运动过程中始终留在半径 191.01 的圆内。依旧远小于运行次数，我们的大猜测是正确的，但是Theoretical RMS并非难以抵达。
+In the original run, 1.68% of walks reached at least the example path’s maximum distance, and 62.48% reached radius 100. The 95th percentile of maximum displacement was 191.01 units. In other words, about 95% of the walks stayed within roughly 191 units of the origin for the entire 10,000-step journey.
 
-小蛇走过的总路程是 10,000 个单位，但约 95% 的小蛇在整个过程中距离起点都不超过 191 个单位。那我们把这个范围作为一个Maximum Displacement Radius。
+Radius 100 was reachable by many walkers. This made it a useful place to ask whether learning could improve search.
 
-# RL
-那也就引出了下一个问题，如果我们在小蛇的Maximum Displacement Radius区域内放置一个目标，它应该如何改变自己的行动策略？我们循序渐进。
+# 2. From movement to search
 
-现在区域change From a disk to a ring, for Better visualization
-```{r}
+I replaced a disk of possible target locations with a narrow ring between radii 95 and 105. Entering the ring gives the agent a chance to find a target. A successful search requires landing on one.
+
+The agent can turn left, continue straight, or turn right before moving one unit. This changes the movement rule from the four-direction walk above. A table indexed by absolute position would need many entries, and target locations change between episodes. I therefore compared three ways to describe the agent’s surroundings.
+
+- **Radius** records distance from the origin in bins.
+- **Heading** adds the angle between the direction of travel and the outward radial direction.
+- **Memory** also records which of the three candidate locations the agent has visited in the current episode.
+
+All three agents can revisit a cell. A nonterminal move costs one point regardless of visit history. Memory distinguishes eight patterns of local visits, increasing the number of Q-table rows from 409 for Heading to 3,272. A lower revisit rate would have to emerge through learning.
+
+## 2.1 Pilot with a single target
+
+The pilot used a goal reward of 10,000 and an epsilon-greedy evaluation policy. Its results provide context for the later design changes.
+
+```{r, eval=params$rerun_original}
 # Load simulation engine
 source("ring_walk.R")
 
 ring_check()
 ```
-```{r}
-study_v2 <- run_study(
+```{r, eval=params$rerun_original}
+pilot <- run_study(
   n_train = 100,
   n_test = 10,
   seed = 9120,
@@ -193,9 +216,9 @@ study_v2 <- run_study(
   reward_goal = 10000
 )
 
-study$summary
+pilot$summary
 
-study$training |>
+pilot$training |>
   group_by(model) |>
   summarise(
     n_success = sum(success),
@@ -205,21 +228,8 @@ study$training |>
   )
 ```
 
-```{r}
-source("ring_walk_v2.R")
-
-compare_policies(
-  study,
-  model = "Radius",
-  epsilons = c(0.1, 0.5, 1),
-  temperatures = c(1, 10, 100)
-)
-```
-
-## Sensitivity Analysis: Softmax Temperature
-尝试使用 softmax
-```{r}
-path <- replay(study, "Radius", 1)
+```{r pilot-path, eval=params$rerun_original}
+path <- replay(pilot, "Radius", 1)
 
 ggplot(path, aes(x, y)) +
   geom_path(linewidth = 0.3, alpha = 0.5) +
@@ -227,114 +237,32 @@ ggplot(path, aes(x, y)) +
   theme_minimal()
 ```
 
-```{r}
-study_heading <- run_study(
-  n_train = 100,
-  n_test = 50,
-  train_stars = 50,
-  test_stars = 20,
-  train_epsilon = 1,
-  reward_goal = 100,
-  test_temperature = 100,
-  models = c("Heading")
-)
+## 2.2 Why try softmax?
 
+In an early 100-episode experiment, Radius and Heading each found a target 67 times. With training epsilon set to 1, every action was random. Those successes showed that exploration could reach targets, but they revealed little about the learned policy. Each goal reward directly updated only the last state-action pair. Earlier decisions depended on later updates to propagate that information.
 
-study_heading$summary
+In early evaluations, epsilon-greedy agents often moved in loops. Softmax reduced this behavior in the runs I observed. At high temperatures, action probabilities approached a uniform distribution. In one exploratory Heading comparison, temperatures 25 and 100 produced similar entry and revisit rates, yet success rates differed by 34 percentage points. This raised a question: could the policy also affect search after entry?
 
-study_heading$training |>
-  summarise(
-    successes = sum(success),
-    success_rate = mean(success),
-    entry_rate = mean(!is.na(first_entry)),
-    mean_unique_ring = mean(unique_ring_positions)
-  )
+# 3. Training and validation
 
-temperature_results <- compare_policies(
-  study_heading,
-  model = "Heading",
-  epsilons = NULL,
-  temperatures = c(0.1, 1, 5, 10, 25, 50, 100, 1000)
-)
+The main experiment uses 50 targets per training episode and 20 per validation or test episode. Each move without a hit costs one unit and reaching a target earns 100. The three models share the same scenarios.
 
-temperature_results <- compare_policies(
-  study_heading,
-  model = "Heading",
-  epsilons = NULL,
-  temperatures = c(13, 17, 19, 21)
-)
+| Stage | Seed | Episodes | Purpose |
+|---|---:|---:|---|
+| Training | 2026 | 100 | Learn Q-values under random exploration |
+| Validation | 2027 | 100 | Compare softmax temperatures with frozen Q-values |
+| Final test | 9121 | 100 | Evaluate the recorded model-specific settings |
 
-temperature_results
-saveRDS(temperature_results, "temperature_results.rds")
-saveRDS(study_heading, "study_heading.rds")
+## 3.1 Train the agents
 
+The engine generates validation scenarios with the training seed plus one. It calls this split `test` internally. The initial summary uses a common temperature of 20, which I considered before choosing temperatures separately.
 
-
-temperatures <- c(0.1, 1, 5, 10, 15, 20,
-                  25, 50, 100, 1000)
-
-validation_results <- map_dfr(
-  c("Radius", "Heading", "Memory"),
-  function(m) {
-    compare_policies(
-      study_final,
-      model = m,
-      epsilons = NULL,
-      temperatures = temperatures
-    ) |>
-      mutate(model = m)
-  }
-)
-
-validation_results
-
-check_1 <- compare_policies(
-  study_final,
-  model = "Heading",
-  epsilons = NULL,
-  temperatures = c(10, 20)
-)
-
-set.seed(12345)
-check_2 <- compare_policies(
-  study_final,
-  model = "Heading",
-  epsilons = NULL,
-  temperatures = c(10, 20)
-)
-check_2
-all.equal(check_1, check_2)
+```{r engine}
+source("ring_walk_v2.R")
 ```
 
-我选择固定temperatures = 20
+```{r train-agents, eval=params$rerun_original}
 
-```{r}
-temperature_results |>
-  mutate(
-    temperature = readr::parse_number(policy),
-    success_rate = successes / episodes
-  ) |>
-  ggplot(aes(x = temperature, y = success_rate)) +
-  geom_line(linewidth = 1, color = "#457B9D") +
-  geom_point(size = 3, color = "#E76F51") +
-  scale_x_log10(
-    breaks = c(0.1, 1, 5, 10, 25, 50, 100, 1000)
-  ) +
-  scale_y_continuous(
-    labels = scales::percent,
-    limits = c(0, 1)
-  ) +
-  labs(
-    title = "Search Performance Across Softmax Temperatures",
-    x = "Temperature (log scale)",
-    y = "Success Rate"
-  ) +
-  theme_minimal()
-```
-
-## softmax = 20
-最终测试
-```{r}
 study_final <- run_study(
   n_train = 100,
   n_test = 100,
@@ -352,7 +280,7 @@ study_final <- run_study(
   # Training policy
   train_epsilon = 1,
 
-  # Testing policy
+  # Shared validation temperature
   test_temperature = 20,
 
   # Models
@@ -373,30 +301,106 @@ study_final$training |>
   )
 ```
 
+## 3.2 Compare temperatures on the same validation scenarios
 
-啊？我不能接受！这不合理！但我们确实找到了最好的模型，居然是允许重复探索且同时利用random walk的模型，天哪！
-最终模型只有距离和朝向！重复探索居然是有用的！？
-```{r}
-# 调参之后的结果
+```{r validation, eval=params$rerun_original}
+temperatures <- c(0.1, 1, 5, 10, 15, 20,
+                  25, 50, 100, 1000)
+
+validation_results <- map_dfr(
+  names(study_final$agents),
+  function(m) {
+    compare_policies(
+      study_final,
+      model = m,
+      epsilons = NULL,
+      temperatures = temperatures
+    ) |>
+      mutate(model = m)
+  }
+) |>
+  mutate(
+    temperature = readr::parse_number(policy),
+    success_rate = successes / episodes
+  )
+validation_results
+
+saveRDS(validation_results, "validation_results.rds")
+```
+
+```{r validation-plot, eval=params$rerun_original}
+validation_results |>
+  ggplot(aes(x = temperature, y = success_rate)) +
+  geom_line(linewidth = 1, color = "#457B9D") +
+  geom_point(size = 3, color = "#E76F51") +
+  facet_wrap(~ model, ncol = 1) +
+  scale_x_log10(
+    breaks = temperatures
+  ) +
+  scale_y_continuous(
+    labels = scales::percent,
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Search Performance Across Softmax Temperatures",
+    x = "Temperature (log scale)",
+    y = "Success Rate"
+  ) +
+  theme_minimal()
+```
+
+## 3.3 Check repeatability
+
+Each scenario has its own action seed. Changing the global seed should leave the same Heading comparison unchanged.
+
+```{r repeatability, eval=params$rerun_original}
+check_1 <- compare_policies(
+  study_final,
+  model = "Heading",
+  epsilons = NULL,
+  temperatures = c(10, 20)
+)
+
+set.seed(12345)
+check_2 <- compare_policies(
+  study_final,
+  model = "Heading",
+  epsilons = NULL,
+  temperatures = c(10, 20)
+)
+check_2
+all.equal(check_1, check_2)
+```
+
+# 4. Independent test after 100 training episodes
+
+I used the temperatures recorded in the original analysis: 20 for Radius, 10 for Heading, and 10 for Memory. The code below retrieves their validation results. The code keeps these choices fixed when evaluating the new scenarios.
+
+```{r recorded-settings, eval=params$rerun_original}
+selected_tau <- c(Radius = 20, Heading = 10, Memory = 10)
+
+validation_results |>
+  filter(temperature == selected_tau[model])
+```
+
+```{r evaluate-agents}
 evaluate_study <- function(
     study,
     n_test = 100,
-    test_seed = 2027,
+    test_seed = 9121,
     test_stars = 20,
-    temperatures = c(
-      Radius = 20,
-      Heading = 10,
-      Memory = 10
-    ),
+    temperatures = selected_tau,
     inner = 95,
     outer = 105
 ) {
 
-  # Generate independent test scenarios
-  test <- ring_scenarios(
-    n_test, inner, outer,
-    test_seed, test_stars
-  )
+  # Supply a fixed set of scenarios for paired comparisons.
+  test <- ring_scenarios(n_test, inner, outer, test_seed, test_stars)
+  evaluate_scenarios(study, test, temperatures)
+}
+
+evaluate_scenarios <- function(study, test, temperatures) {
+  n_test <- nrow(test)
 
   # Evaluate frozen agents
   results <- lapply(names(study$agents), function(model) {
@@ -432,9 +436,25 @@ evaluate_study <- function(
 
   bind_rows(results)
 }
+
+summarize_search <- function(data) {
+  data |>
+    group_by(model) |>
+    summarise(
+      episodes = n(),
+      successes = sum(success),
+      success_rate = mean(success),
+      mean_steps = mean(steps),
+      entry_rate = mean(!is.na(first_entry)),
+      mean_occupancy = mean(ring_occupancy),
+      mean_unique_ring = mean(unique_ring_positions),
+      mean_revisit = mean(revisit_rate),
+      .groups = "drop"
+    )
+}
 ```
 
-```{r}
+```{r, eval=params$rerun_original}
 final_testing <- evaluate_study(
   study = study_final,
   n_test = 100,
@@ -442,33 +462,25 @@ final_testing <- evaluate_study(
   test_stars = 20
 )
 
-final_summary <- final_testing |>
-  group_by(model) |>
-  summarise(
-    episodes = n(),
-    successes = sum(success),
-    success_rate = mean(success),
-    mean_steps = mean(steps),
-    entry_rate = mean(!is.na(first_entry)),
-    mean_occupancy = mean(ring_occupancy),
-    mean_unique_ring = mean(unique_ring_positions),
-    mean_revisit = mean(revisit_rate),
-    .groups = "drop"
-  )
-
+final_summary <- summarize_search(final_testing)
 final_summary
 ```
 
+# 5. What happened after entry?
 
+These diagnostics use the original validation episodes at the shared temperature of 20. This keeps the original episode numbers and makes it possible to inspect all three agents under the same policy setting. The independent test above uses different scenarios and temperatures.
 
+## 5.1 Plot trajectories and radial distance
 
-## 可视化
-```{r}
+The green point marks the origin and the red point marks the last position. The dashed circles show the target ring.
+
+```{r, eval=params$rerun_original}
 plot_snake <- function(study, model = "Heading", episode = 1) {
 
   # Replay a trained agent
   path <- replay(study, model, episode) |>
-    mutate(step_id = row_number() - 1)
+    transmute(x, y, step_id = step) |>
+    add_row(x = 0, y = 0, step_id = 0, .before = 1)
 
   # Hidden target ring
   ring <- tibble(
@@ -529,14 +541,12 @@ plot_snake <- function(study, model = "Heading", episode = 1) {
 }
 ```
 
-```{r}
+```{r, eval=params$rerun_original}
 plot_radius <- function(study, model = "Heading", episode = 1) {
 
   path <- replay(study, model, episode) |>
-    mutate(
-      step_id = row_number() - 1,
-      radius = sqrt(x^2 + y^2)
-    )
+    transmute(step_id = step, radius) |>
+    add_row(step_id = 0, radius = 0, .before = 1)
 
   ggplot(path, aes(step_id, radius)) +
 
@@ -567,30 +577,29 @@ plot_radius <- function(study, model = "Heading", episode = 1) {
 }
 ```
 
-## Spatial Characteristics of Random Walk — 研究原始软边界。
-自身距离原点的距离。
-```{r}
-plot_snake(study_final, "Radius",sample(1:100, 1))
+## 5.2 Compare the same scenario across models
+
+I sample one scenario for all three agents so that target placement and initial heading remain fixed.
+
+```{r paired-paths, eval=params$rerun_original}
+set.seed(9120)
+example_id <- sample(study_final$test$episode, 1)
+plot_snake(study_final, "Radius", example_id)
+plot_snake(study_final, "Heading", example_id)
+plot_snake(study_final, "Memory", example_id)
+plot_radius(study_final, "Heading", example_id)
+
+# Additional Heading examples from the original analysis
+# plot_snake(study_final, "Heading", 49)
+# plot_snake(study_final, "Heading", 80)
+# plot_radius(study_final, "Heading", 49)
 ```
 
+## 5.3 Successful Heading episodes
 
-## Learning Performance — 研究搜索成功率和行动成本。
-自身的相对运动朝向。
-```{r}
-plot_snake(study_final, "Heading",sample(1:100, 1))
-#plot_snake(study_final, "Heading", 49)
-#plot_snake(study_final, "Heading", 80)
-#plot_radius(study_final, "Heading", 49)
-```
-## Emergence of Spatial Preference — 研究星环附近的探索行为是否自发形成。
-自己曾经访问过的信息
-```{r}
-plot_snake(study_final, "Memory", sample(1:100, 1))
+How many steps elapsed between first entry and a hit? This interval includes any time spent outside the ring after first entry.
 
-```
-
-
-```{r}
+```{r, eval=params$rerun_original}
 study_final$testing |>
   filter(model == "Heading", success) |>
   mutate(
@@ -606,8 +615,11 @@ study_final$testing |>
   arrange(steps_after_entry)
 ```
 
-## 看看失败的
-```{r}
+## 5.4 Unsuccessful Heading episodes
+
+A missing first entry indicates that the agent never reached the ring. For agents that entered, compare the fraction of time in the ring with the number of distinct ring positions visited.
+
+```{r, eval=params$rerun_original}
 failed_heading <- study_final$testing |>
   filter(model == "Heading", !success) |>
   arrange(desc(max_distance))
@@ -622,8 +634,174 @@ failed_heading |>
     revisit_rate
   )
 ```
-```{r}
-plot_snake(study_final, "Heading", 28	)
+
+Inspect episode 28 from the original notes alongside its recorded outcome.
+
+```{r episode-28, eval=params$rerun_original}
+study_final$testing |>
+  filter(model == "Heading", episode == 28)
+plot_snake(study_final, "Heading", 28)
 ```
 
-# Conclution
+# 6. How much training does Memory need?
+
+Heading led the original 100-episode test. I then compared Heading and Memory at three larger training budgets. Both used 50 training targets and a softmax temperature of 10 during validation. Each saved study contains 100 validation episodes per model with 20 targets and seed 2027.
+
+Each budget starts from a fresh Q-table. The engine samples headings, action seeds and extra targets in batches whose sizes depend on the training budget. Reusing seed 2026 therefore does not guarantee a common training prefix. The lines connect separate fits.
+
+## 6.1 Reproduce the three fits only if needed
+
+The original training function is retained for reproducibility. The report reads the saved fits directly. Run the following chunk manually only to regenerate missing studies.
+
+```{r rebuild-studies, eval=FALSE}
+
+run_training_experiment <- function(n_train) {
+
+  file <- paste0("study_", n_train, ".rds")
+  if (file.exists(file)) return(readRDS(file))
+
+  study <- run_study(
+    n_train = n_train,
+    n_test = 100,
+    seed = 2026,
+
+    # Environment
+    train_stars = 50,
+    test_stars = 20,
+
+    # Reward
+    reward_step = -1,
+    reward_goal = 100,
+    gamma = 1,
+
+    # Training policy
+    train_epsilon = 1,
+
+    # Evaluation policy
+    test_temperature = 10,
+
+    # Models
+    models = c("Heading", "Memory")
+  )
+
+  # Save the complete experiment
+  saveRDS(study, file)
+
+  return(study)
+}
+
+invisible(lapply(c(200, 500, 1000), run_training_experiment))
+```
+
+## 6.2 Compare saved validation results
+
+```{r saved-results}
+study_200 <- readRDS("study_200.rds")
+study_500 <- readRDS("study_500.rds")
+study_1000 <- readRDS("study_1000.rds")
+
+stopifnot(
+  identical(study_200$test, study_1000$test),
+  identical(study_500$test, study_1000$test)
+)
+
+training_comparison <- bind_rows(
+  "200" = summarize_search(study_200$testing),
+  "500" = summarize_search(study_500$testing),
+  "1000" = summarize_search(study_1000$testing),
+  .id = "n_train"
+) |>
+  mutate(n_train = as.integer(n_train))
+
+write_csv(training_comparison, "training_comparison.csv")
+knitr::kable(training_comparison, digits = 3)
+```
+
+```{r budget-plot}
+
+training_comparison |>
+  ggplot(aes(
+    x = n_train,
+    y = success_rate,
+    color = model
+  )) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3.5) +
+  scale_color_manual(
+    values = c(
+      "Heading" = "#457B9D",
+      "Memory" = "#E76F51"
+    )
+  ) +
+  scale_x_continuous(
+    breaks = c(200, 500, 1000)
+  ) +
+  scale_y_continuous(
+    labels = scales::percent,
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Validation success by training budget",
+    subtitle = "Separate fits evaluated on the same 100 scenarios",
+    x = "Training Episodes",
+    y = "Success Rate",
+    color = "Model"
+  ) +
+  theme_minimal(base_size = 14)
+```
+
+Memory found a target in 74, 88 and 97 of 100 validation episodes as training increased. Its mean steps fell from 6,137 to 2,848 between the smallest and largest budgets. Heading already succeeded in 94 episodes at the smallest budget, compared with 93 at the largest.
+
+At 1,000 episodes, both models entered the ring in every scenario. Memory found four more targets across the 100 scenarios, yet its revisit rate was slightly higher (46.4% versus 45.5%). The aggregate rates alone cannot tell us how the agents used local history.
+
+# 7. Does performance hold up with fewer targets?
+
+This optional analysis keeps the 1,000-episode Q-tables fixed. Each scenario starts with its original 20 validation targets. Removing targets from the end of the list preserves the first target, initial heading and action seed. Both agents face the same layouts at each density. The 20-target row reuses the recorded results.
+
+```{r frozen-test}
+test_only <- function(study, test_stars) {
+  stopifnot(length(test_stars) == 1, test_stars %in% seq_len(study$test_stars))
+  if (test_stars == study$test_stars) return(study$testing)
+
+  scenes <- study$test
+  scenes$extra_stars <- I(lapply(scenes$extra_stars, function(cells) {
+    head(cells, test_stars - 1L)
+  }))
+  temperatures <- setNames(
+    rep(study$test_temperature, length(study$agents)),
+    names(study$agents)
+  )
+  evaluate_scenarios(study, scenes, temperatures)
+}
+```
+
+For one density, run `summarize_search(test_only(study_1000, 5))` after loading the saved study, engine and helper functions. The full sweep saves the episode records for each density separately.
+
+```{r sparsity, eval=params$run_sparsity}
+sparsity_results <- map_dfr(c(20, 10, 5, 2, 1), function(k) {
+  message("Evaluating ", k, " targets")
+  episodes <- test_only(study_1000, k)
+  saveRDS(episodes, paste0("validation_targets_", k, ".rds"))
+  summarize_search(episodes) |> mutate(stars = k, .before = 1)
+})
+
+write_csv(sparsity_results, "sparsity_results.csv")
+knitr::kable(sparsity_results, digits = 3)
+
+ggplot(sparsity_results, aes(stars, success_rate, color = model)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  scale_color_manual(values = c(Heading = "#457B9D", Memory = "#E76F51")) +
+  scale_x_reverse(breaks = c(20, 10, 5, 2, 1)) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  labs(title = "Search with fewer targets", x = "Targets remaining",
+       y = "Validation success rate", color = "Model")
+```
+
+Early success shortens the time available to visit distinct cells. Interpret coverage alongside episode duration. These comparisons reuse validation scenarios and are exploratory.
+
+# 8. Conclusion
+
+Heading performed well with relatively little training. Memory showed the largest improvement across training budgets and had the highest observed validation success at 1,000 episodes. The larger state space may require more experience, but each budget represents only one training run. Repeating the comparison across training seeds would help separate the effect of training duration from variation in the scenarios encountered.
+
+The original independent test concerned the 100-episode models. A fresh evaluation of the longer-trained agents would be needed to establish whether Memory’s observed advantage persists beyond validation.
