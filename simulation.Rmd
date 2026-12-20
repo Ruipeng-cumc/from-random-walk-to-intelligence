@@ -267,6 +267,43 @@ temperature_results <- compare_policies(
 temperature_results
 saveRDS(temperature_results, "temperature_results.rds")
 saveRDS(study_heading, "study_heading.rds")
+
+
+
+temperatures <- c(0.1, 1, 5, 10, 15, 20,
+                  25, 50, 100, 1000)
+
+validation_results <- map_dfr(
+  c("Radius", "Heading", "Memory"),
+  function(m) {
+    compare_policies(
+      study_final,
+      model = m,
+      epsilons = NULL,
+      temperatures = temperatures
+    ) |>
+      mutate(model = m)
+  }
+)
+
+validation_results
+
+check_1 <- compare_policies(
+  study_final,
+  model = "Heading",
+  epsilons = NULL,
+  temperatures = c(10, 20)
+)
+
+set.seed(12345)
+check_2 <- compare_policies(
+  study_final,
+  model = "Heading",
+  epsilons = NULL,
+  temperatures = c(10, 20)
+)
+check_2
+all.equal(check_1, check_2)
 ```
 
 我选择固定temperatures = 20
@@ -335,8 +372,94 @@ study_final$training |>
     mean_revisit = mean(revisit_rate)
   )
 ```
+
+
 啊？我不能接受！这不合理！但我们确实找到了最好的模型，居然是允许重复探索且同时利用random walk的模型，天哪！
 最终模型只有距离和朝向！重复探索居然是有用的！？
+```{r}
+# 调参之后的结果
+evaluate_study <- function(
+    study,
+    n_test = 100,
+    test_seed = 2027,
+    test_stars = 20,
+    temperatures = c(
+      Radius = 20,
+      Heading = 10,
+      Memory = 10
+    ),
+    inner = 95,
+    outer = 105
+) {
+
+  # Generate independent test scenarios
+  test <- ring_scenarios(
+    n_test, inner, outer,
+    test_seed, test_stars
+  )
+
+  # Evaluate frozen agents
+  results <- lapply(names(study$agents), function(model) {
+
+    agent <- study$agents[[model]]
+
+    tau <- if (model == "Random") {
+      NULL
+    } else {
+      temperatures[[model]]
+    }
+
+    rows <- lapply(seq_len(n_test), function(i) {
+
+      do.call(
+        ring_episode,
+        c(
+          list(
+            agent,
+            test[i, ],
+            training = FALSE,
+            epsilon = 0,
+            temperature = tau
+          ),
+          study$settings
+        )
+      )$result
+
+    })
+
+    bind_rows(rows)
+  })
+
+  bind_rows(results)
+}
+```
+
+```{r}
+final_testing <- evaluate_study(
+  study = study_final,
+  n_test = 100,
+  test_seed = 9121,
+  test_stars = 20
+)
+
+final_summary <- final_testing |>
+  group_by(model) |>
+  summarise(
+    episodes = n(),
+    successes = sum(success),
+    success_rate = mean(success),
+    mean_steps = mean(steps),
+    entry_rate = mean(!is.na(first_entry)),
+    mean_occupancy = mean(ring_occupancy),
+    mean_unique_ring = mean(unique_ring_positions),
+    mean_revisit = mean(revisit_rate),
+    .groups = "drop"
+  )
+
+final_summary
+```
+
+
 
 
 ## 可视化
